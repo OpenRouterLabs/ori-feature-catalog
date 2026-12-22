@@ -3,6 +3,13 @@ import { open, link, unlink } from "node:fs/promises";
 import { randomUUID } from "node:crypto";
 import { chunk, filename, limit } from "./domain.ts";
 
+export async function cleanup(...actions: (() => Promise<unknown>)[]) {
+  const results = await Promise.allSettled(
+    actions.map(async (action) => action()),
+  );
+  return results.every((result) => result.status === "fulfilled");
+}
+
 export async function inputs(names: string[], output: string) {
   if (
     names.length > 16 ||
@@ -12,7 +19,8 @@ export async function inputs(names: string[], output: string) {
     throw Error("Choose distinct flat workspace filenames.");
   }
   const files = new Map<string, Awaited<ReturnType<typeof open>>>();
-  const close = () => Promise.all([...files.values()].map((f) => f.close()));
+  const close = () =>
+    cleanup(...[...files.values()].map((f) => () => f.close()));
   try {
     let total = 0;
     const sizes = new Map<string, number>();
@@ -74,6 +82,7 @@ export async function save(
   }
   const tmp = ".compute-" + randomUUID();
   const file = await open(tmp, "wx", 0o600);
+  let cleaned = false;
   try {
     for (let offset = 0; offset < size; ) {
       const data = await get(offset);
@@ -85,7 +94,10 @@ export async function save(
     await file.sync();
     await link(tmp, name);
   } finally {
-    await file.close();
-    await unlink(tmp);
+    cleaned = await cleanup(
+      () => file.close(),
+      () => unlink(tmp),
+    );
   }
+  return cleaned;
 }

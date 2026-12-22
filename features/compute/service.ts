@@ -7,6 +7,7 @@ class Rejected extends Error {}
 export function worker(
   base: string,
   transport: (url: string, init: RequestInit) => Promise<Response> = fetch,
+  storage = { inputs, save },
 ) {
   const host = origin(base);
   async function request(
@@ -65,8 +66,8 @@ export function worker(
     discard,
     async submit(argv: string[], names: string[], output: string) {
       const id = randomUUID().replaceAll("-", "");
-      const files = await inputs(names, output);
-      try {
+      const files = await storage.inputs(names, output);
+      async function launch() {
         const body = JSON.stringify({ argv, inputs: files.sizes, output });
         if (Buffer.byteLength(body) > 16384)
           throw Error("Shorten the command.");
@@ -101,21 +102,35 @@ export function worker(
             action: "Check status before retrying.",
           };
         }
-      } finally {
-        await files.close();
       }
+      let cleaned = false;
+      let result;
+      try {
+        result = await launch();
+      } finally {
+        cleaned = await files.close();
+      }
+      return cleaned
+        ? result
+        : {
+            ...result,
+            cleanupWarning:
+              "Input cleanup failed. Check the job ID before retrying.",
+          };
     },
     async collect(id: string, destination: string) {
       const result = await status(id);
       if (result.state !== "done") return result;
-      await save(destination, result.size, (offset) =>
-        request(id, "GET", "/output/" + offset),
+      const localCleaned = await storage.save(
+        destination,
+        result.size,
+        (offset) => request(id, "GET", "/output/" + offset),
       );
       const cleaned = await discard(id).then(
         () => true,
         () => false,
       );
-      return { ...result, destination, cleaned };
+      return { ...result, destination, cleaned, localCleaned };
     },
   };
 }

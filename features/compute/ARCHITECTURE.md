@@ -14,3 +14,11 @@ path exists.
 
 The trust boundary is one intern per worker. A job ID is scoped by the worker
 credential. The backend must enforce deadlines independently of this process.
+
+## Stable tool contract
+
+Keep submit(argv, inputs, output), status(id), collect(id, destination) and
+discard(id) independent of the provider. Treat IDs as opaque. A new storage
+or execution backend can map these handles internally and implement the same
+four operations behind feature.ts. Keep image selection, mounts, worker
+addresses, account identity and storage credentials outside tool arguments.

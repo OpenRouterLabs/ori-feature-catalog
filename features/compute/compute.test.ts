@@ -3,7 +3,7 @@ import { randomUUID } from "node:crypto";
 import { symlink, unlink, readFile, writeFile } from "node:fs/promises";
 import { chunk, filename, limit, origin, safeParse } from "./domain.ts";
 import { worker } from "./service.ts";
-import { inputs, save } from "./store.ts";
+import { cleanup, inputs, save } from "./store.ts";
 
 function response(bytes: Uint8Array | string, status = 200) {
   return new Response(bytes, {
@@ -181,4 +181,74 @@ test("short output remains available remotely without publishing a partial file"
   await expect(client.collect(id, dest)).rejects.toThrow("Incomplete");
   expect(await Bun.file(dest).exists()).toBe(false);
   expect(methods).toEqual(["GET", "GET"]);
+});
+
+test("keep complete Unicode characters within the byte cap", () => {
+  for (const state of ["done", "failed"]) {
+    const result = safeParse({ state, size: 1, log: "字".repeat(8192) + "🙂" });
+    expect(result.success && "log" in result.data && result.data.log).toBe(
+      "字".repeat(2729) + "🙂",
+    );
+  }
+});
+
+test("all cleanup actions run even after an error", async () => {
+  let removed = false;
+  expect(
+    await cleanup(
+      async () => {
+        throw Error("close");
+      },
+      async () => {
+        removed = true;
+      },
+    ),
+  ).toBe(false);
+  expect(removed).toBe(true);
+});
+
+test("cleanup warnings preserve both accepted and ambiguous job IDs", async () => {
+  for (const lost of [true, false]) {
+    const urls: string[] = [];
+    const client = worker(
+      host,
+      async (url) => {
+        urls.push(url);
+        if (lost && url.endsWith("/start")) throw Error("lost");
+        return response("{}");
+      },
+      {
+        inputs: async () => ({
+          sizes: {},
+          close: async () => false,
+          send: async () => {},
+        }),
+        save,
+      },
+    );
+    const result = await client.submit(["false"], [], "out");
+    expect(result).toMatchObject({
+      state: lost ? "unknown" : "submitted",
+      cleanupWarning: expect.any(String),
+    });
+    expect(urls[0]).toBe(host + "/jobs/" + result.id);
+  }
+});
+
+test("temporary cleanup failure still releases a published output", async () => {
+  const methods: string[] = [];
+  const client = worker(
+    host,
+    async (_, init) => {
+      methods.push(String(init.method));
+      return response('{"state":"done","size":3}');
+    },
+    { inputs, save: async () => false },
+  );
+  expect(await client.collect(id, "out")).toMatchObject({
+    destination: "out",
+    localCleaned: false,
+    cleaned: true,
+  });
+  expect(methods).toEqual(["GET", "DELETE"]);
 });

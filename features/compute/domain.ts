@@ -10,6 +10,15 @@ export function origin(value: string) {
   return url.origin;
 }
 
+function logTail(value: string) {
+  const bytes = new TextEncoder().encode(value.slice(-8192));
+  let start = Math.max(0, bytes.length - 8192);
+  while (start < bytes.length && ((bytes[start] ?? 0) & 0xc0) === 0x80) start++;
+  return new TextDecoder("utf-8", { ignoreBOM: true }).decode(
+    bytes.subarray(start),
+  );
+}
+
 export type Status =
   | { state: "uploading" | "running" }
   | { state: "failed"; log: string }
@@ -20,9 +29,7 @@ export function safeParse(
 ): { success: true; data: Status } | { success: false; error: string } {
   if (value && typeof value === "object" && "state" in value) {
     const log =
-      "log" in value && typeof value.log === "string"
-        ? value.log.slice(-8192)
-        : "";
+      "log" in value && typeof value.log === "string" ? logTail(value.log) : "";
     if (value.state === "running" || value.state === "uploading") {
       return { success: true, data: { state: value.state } };
     }

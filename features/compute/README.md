@@ -16,7 +16,9 @@ The model sees the last 8 KiB of combined output. No shell expansion is implied.
 3. When done, call `mcp__compute__collect` with id and a fresh destination
    filename. On failure inspect the log and release with `mcp__compute__discard`.
    A busy worker refuses new submissions. If a start times out, check the id
-   before trying again. If cleanup fails, the result expires on the worker.
+   before trying again. If remote cleanup fails, the result expires on the worker. A false
+   localCleaned means the destination was published but a local temporary
+   link may remain. A cleanupWarning on submission preserves the job ID.
 
 One job per worker, 15 minutes each for staging, execution and result retention.
 Up to 16 flat inputs totaling 1 GiB and one nonempty output up to 1 GiB.
