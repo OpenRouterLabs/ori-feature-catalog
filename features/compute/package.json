@@ -1,0 +1,7 @@
+{
+  "name": "@ori-catalog/compute",
+  "private": true,
+  "type": "module",
+  "peerDependencies": { "@ori/mini-features": "*" },
+  "peerDependenciesMeta": { "@ori/mini-features": { "optional": true } }
+}
