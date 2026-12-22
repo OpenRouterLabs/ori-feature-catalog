@@ -20,7 +20,8 @@ function logTail(value: string) {
 }
 
 export type Status =
-  | { state: "uploading" | "running" | "pending" | "queued" }
+  | { state: "running" | "pending" | "queued" }
+  | { state: "uploading"; uploaded?: Record<string, number> }
   | { state: "failed"; log: string }
   | { state: "done"; size: number; log: string };
 
@@ -32,11 +33,33 @@ export function safeParse(
       "log" in value && typeof value.log === "string" ? logTail(value.log) : "";
     if (
       value.state === "running" ||
-      value.state === "uploading" ||
       value.state === "pending" ||
       value.state === "queued"
     ) {
       return { success: true, data: { state: value.state } };
+    }
+    if (value.state === "uploading") {
+      if (!("uploaded" in value))
+        return { success: true, data: { state: "uploading" } };
+      const offsets = value.uploaded;
+      if (offsets && typeof offsets === "object" && !Array.isArray(offsets)) {
+        const uploaded: Record<string, number> = Object.create(null);
+        for (const [name, offset] of Object.entries(offsets)) {
+          if (
+            !filename.test(name) ||
+            typeof offset !== "number" ||
+            !Number.isSafeInteger(offset) ||
+            offset < 0 ||
+            offset > limit
+          )
+            return {
+              success: false,
+              error: "Invalid upload offset. Check status before resuming.",
+            };
+          uploaded[name] = offset;
+        }
+        return { success: true, data: { state: "uploading", uploaded } };
+      }
     }
     if (value.state === "failed")
       return { success: true, data: { state: "failed", log } };
@@ -74,6 +97,9 @@ export function jobState(row: unknown) {
     const state = row.state;
     if (
       state === "uploading" ||
+      state === "starting" ||
+      state === "expired" ||
+      state === "unknown" ||
       state === "queued" ||
       state === "pending" ||
       state === "running" ||

@@ -11,7 +11,7 @@ export class GatewayError extends Error {
 
 function fallback(code: number, method: string) {
   if (code === 429)
-    return "Compute capacity reached (3 jobs per intern). Use list, collect a finished job or discard an unneeded one, then retry with the same key.";
+    return "Compute capacity reached (3 jobs per intern). Use list, collect and discard a finished job or discard an unneeded one, then retry with the same key.";
   if (code === 401 || code === 403)
     return "Access denied. Check this intern’s compute access with the platform team.";
   if (code === 404 || code === 410)
@@ -60,8 +60,11 @@ async function detail(response: Response) {
       typeof body === "object" &&
       "error" in body &&
       typeof body.error === "string"
-    )
-      return body.error.trim().slice(0, 2048);
+    ) {
+      const text = body.error.trim();
+      if (/(?:authorization|bearer|basic\s|token|password|secret|cookie|api[_-]?key|https?:\/\/|[\u0000-\u001f\u007f])/i.test(text)) return "";
+      return text.slice(0, 2048);
+    }
   } catch {
     /* Non-JSON intermediary errors use the HTTP fallback. */
   }
@@ -71,6 +74,7 @@ async function detail(response: Response) {
 export function gateway(
   base: string,
   transport: (url: string, init: RequestInit) => Promise<Response>,
+  signal?: AbortSignal,
 ) {
   const host = origin(base);
   return async function request(
@@ -81,12 +85,15 @@ export function gateway(
   ) {
     if (id !== null && !jobId.test(id))
       throw Error("Use list to find a valid job ID.");
+    signal?.throwIfAborted();
     const response = await transport(
       host + "/jobs" + (id === null ? "" : "/" + id) + suffix,
       {
         method,
         redirect: "error",
-        signal: AbortSignal.timeout(60000),
+        signal: signal
+          ? AbortSignal.any([signal, AbortSignal.timeout(60000)])
+          : AbortSignal.timeout(60000),
         headers: {
           Authorization: "Bearer __ori_compute__",
           "Accept-Encoding": "identity",

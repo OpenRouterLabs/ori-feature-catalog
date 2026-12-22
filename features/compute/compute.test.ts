@@ -52,7 +52,7 @@ test("property: path syntax never enters a flat name", () => {
   }
 });
 
-test("stream multi-chunk input and output, then release only after successful publication", async () => {
+test("stream multi-chunk input and output, without deleting the remote job", async () => {
   const name = randomUUID() + ".mov",
     dest = randomUUID() + ".mp4";
   const data = Buffer.alloc(chunk + 2, 42);
@@ -86,7 +86,9 @@ test("stream multi-chunk input and output, then release only after successful pu
       "out",
     );
     expect(job.state).toBe("submitted");
-    expect(await client.collect(job.id, dest)).toMatchObject({ cleaned: true });
+    expect(await client.collect(job.id, dest)).toMatchObject({
+      cleaned: false,
+    });
     expect(await readFile(dest)).toEqual(data);
     expect(calls).toEqual([
       "POST ",
@@ -96,7 +98,6 @@ test("stream multi-chunk input and output, then release only after successful pu
       "GET ",
       "GET output/0",
       "GET output/" + chunk,
-      "DELETE ",
     ]);
   } finally {
     await unlink(name);
@@ -250,7 +251,7 @@ test("cleanup warnings preserve both accepted and ambiguous job IDs", async () =
   }
 });
 
-test("temporary cleanup failure still releases a published output", async () => {
+test("temporary cleanup failure retains the remote result", async () => {
   const methods: string[] = [];
   const client = worker(
     host,
@@ -263,9 +264,9 @@ test("temporary cleanup failure still releases a published output", async () => 
   expect(await client.collect(id, "out")).toMatchObject({
     destination: "out",
     localCleaned: false,
-    cleaned: true,
+    cleaned: false,
   });
-  expect(methods).toEqual(["GET", "DELETE"]);
+  expect(methods).toEqual(["GET"]);
 });
 
 test("discard targets only the requested job and requires confirmed deletion", async () => {
@@ -292,7 +293,9 @@ test("discard keeps the server verdict when stream cleanup fails", async () => {
       async () =>
         new Response(
           new ReadableStream({
-          start(controller) { if (status === 409) controller.close(); },
+            start(controller) {
+              if (status === 409) controller.close();
+            },
             cancel() {
               throw Error("close failed");
             },
@@ -410,9 +413,118 @@ test("a replay never touches an existing upload even when its response is malfor
       const job = await client.submit("abc", ["true"], [file], "out");
       expect(job.id).toBe("ba7816bf8f01cfea414140de5dae2223");
       expect(job.state).toBe(body === "invalid" ? "unknown" : "uploading");
-      expect(calls).toEqual(["POST " + host + "/jobs/" + job.id]);
+      expect(calls).toEqual([
+        "POST " + host + "/jobs/" + job.id,
+        ...(body === "invalid" ? [] : ["GET " + host + "/jobs/" + job.id]),
+      ]);
     }
   } finally {
     await unlink(file);
+  }
+});
+
+test("insufficient workspace space stops collection before downloading", async () => {
+  const dest = randomUUID();
+  let reads = 0;
+  await expect(
+    save(
+      dest,
+      42,
+      async () => {
+        reads++;
+        return new Uint8Array(42);
+      },
+      undefined,
+      async () => 41,
+    ),
+  ).rejects.toThrow("Not enough local disk");
+  expect(reads).toBe(0);
+  expect(await Bun.file(dest).exists()).toBe(false);
+});
+
+test("aborting during download never publishes the destination", async () => {
+  const dest = randomUUID(),
+    controller = new AbortController();
+  await expect(
+    save(
+      dest,
+      3,
+      async () => {
+        controller.abort();
+        return new Uint8Array(3);
+      },
+      controller.signal,
+    ),
+  ).rejects.toThrow();
+  expect(await Bun.file(dest).exists()).toBe(false);
+});
+
+test("replay resumes from the verified byte offset and cancellation prevents start", async () => {
+  const file = randomUUID();
+  await writeFile(file, "abcdef");
+  try {
+    for (const stop of [false, true]) {
+      const controller = new AbortController(),
+        calls: string[] = [];
+      const client = worker(
+        host,
+        async (url, init) => {
+          calls.push(String(init.method));
+          if (init.method === "GET")
+            return response(
+              JSON.stringify({ state: "uploading", uploaded: { [file]: 3 } }),
+            );
+          if (init.method === "PUT") {
+            expect(url.endsWith("/" + file + "/3")).toBe(true);
+            expect(init.body).toEqual(new TextEncoder().encode("def"));
+            if (stop) controller.abort();
+            return response("{}");
+          }
+          return response('{"state":"uploading"}');
+        },
+        undefined,
+        controller.signal,
+      );
+      const result = await client.submit("retry", ["true"], [file], "out");
+      expect(result.state).toBe(stop ? "unknown" : "submitted");
+      expect(calls).toEqual(
+        stop ? ["POST", "GET", "PUT"] : ["POST", "GET", "PUT", "POST"],
+      );
+    }
+  } finally {
+    await unlink(file);
+  }
+});
+
+test("a truncated input includes the job ID and restaging steps", async () => {
+  const file = randomUUID();
+  await writeFile(file, "original");
+  try {
+    const client = worker(host, async () => {
+      await writeFile(file, "");
+      return response("{}", 201);
+    });
+    await expect(client.submit("abc", ["true"], [file], "out")).rejects.toThrow(
+      /ba7816bf8f01cfea414140de5dae2223.*discard.*restage/,
+    );
+  } finally {
+    await unlink(file);
+  }
+});
+
+test("list includes startup and unavailable pods", async () => {
+  for (const state of ["starting", "expired", "unknown"]) {
+    const jobs = [{ id, state, ageSeconds: 4 }];
+    expect(
+      await worker(host, async () => response(JSON.stringify({ jobs }))).list(),
+    ).toEqual({ jobs });
+  }
+});
+
+test("sensitive gateway errors use the local recovery action", async () => {
+  for (const error of ["Authorization: Basic dXNlcjpwYXNz", "token: Bearer private-value",
+    '{"password":"sensitive"}', "https://example.com/?signed=1"]) {
+    const client = worker(host, async () => response(JSON.stringify({error}), 429));
+    await expect(client.list()).rejects.toThrow("Compute capacity reached");
   }
 });

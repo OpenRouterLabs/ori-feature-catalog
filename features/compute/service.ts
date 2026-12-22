@@ -6,15 +6,16 @@ import {
   parseJSON,
   safeParse,
 } from "./domain.ts";
-import { inputs, save } from "./store.ts";
+import { inputs, save, InputChanged } from "./store.ts";
 import { gateway, GatewayError } from "./transport.ts";
 
 export function worker(
   base: string,
   transport: (url: string, init: RequestInit) => Promise<Response> = fetch,
   storage = { inputs, save },
+  signal?: AbortSignal,
 ) {
-  const request = gateway(base, transport);
+  const request = gateway(base, transport, signal);
   async function status(id: string) {
     const result = safeParse(parseJSON((await request(id, "GET")).bytes));
     if (!result.success) throw Error(result.error);
@@ -41,20 +42,44 @@ export function worker(
           throw Error("Shorten the command.");
         try {
           const reservation = await request(id, "POST", "", body);
+          let offsets: Record<string, number> = {};
           if (reservation.code === 200) {
-            const prior = parseJSON(reservation.bytes);
-            const state = jobState(prior);
-            if (state === "uploading") return { id, state, replayed: true, action: "An upload already exists. Check status. If abandoned, discard it before submitting again." };
-            return { id, state, replayed: true };
-          }
-          if (reservation.code !== 201)
-            throw Error("Unexpected reservation. Check job status.");
+            const state = jobState(parseJSON(reservation.bytes));
+            if (state !== "uploading") return { id, state, replayed: true };
+            const current = await status(id);
+            if (current.state !== "uploading")
+              return { id, state: current.state, replayed: true };
+            if (
+              !current.uploaded ||
+              Object.keys(current.uploaded).length !== names.length ||
+              names.some(
+                (n) =>
+                  !Object.hasOwn(current.uploaded ?? {}, n) ||
+                  (current.uploaded?.[n] ?? Infinity) > (files.sizes[n] ?? -1),
+              )
+            )
+              return {
+                id,
+                state,
+                replayed: true,
+                action:
+                  "Cannot verify uploaded offsets. Check status before discarding an abandoned upload.",
+              };
+            offsets = current.uploaded;
+          } else if (reservation.code !== 201)
+            throw Error("Unexpected reservation.");
           await files.send(async (name, offset, data) => {
             await request(id, "PUT", "/" + name + "/" + offset, data);
-          });
+          }, offsets);
           await request(id, "POST", "/start");
           return { id, state: "submitted" };
         } catch (error) {
+          if (error instanceof InputChanged)
+            throw Error(
+              "Input changed during upload for job " +
+                id +
+                ". Check status, discard the abandoned upload, then restage the original files.",
+            );
           if (
             error instanceof GatewayError &&
             error.status >= 400 &&
@@ -92,22 +117,16 @@ export function worker(
         destination,
         result.size,
         async (offset) => (await request(id, "GET", "/output/" + offset)).bytes,
+        signal,
       );
-      try {
-        await discard(id);
-        return { ...result, destination, cleaned: true, localCleaned };
-      } catch (error) {
-        return {
-          ...result,
-          destination,
-          cleaned: false,
-          localCleaned,
-          action:
-            error instanceof GatewayError
-              ? error.message
-              : "Output saved. Check status before retrying discard.",
-        };
-      }
+      return {
+        ...result,
+        destination,
+        localCleaned,
+        cleaned: false,
+        action:
+          "Verify the saved file, then discard this completed job to release its slot.",
+      };
     },
   };
 }

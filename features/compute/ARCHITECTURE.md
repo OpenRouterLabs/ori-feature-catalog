@@ -22,3 +22,12 @@ discard(id) independent of the provider. Treat IDs as opaque. A new storage
 or execution backend can map these handles internally and implement the same
 five operations behind feature.ts. Keep image selection, mounts, worker
 addresses, account identity and storage credentials outside tool arguments.
+
+## Offline jobs and storage
+
+Jobs have no network. Stage compressed inputs and perform the whole transform
+on the worker. Submit streams 4 MiB chunks and leaves source files in place.
+Replay can resume an upload with verified byte offsets and unchanged inputs.
+Collection checks local free space, syncs the file and directory, and leaves
+the job intact. Only an explicit discard deletes a job. IDs can be reused,
+so a delayed automatic delete could otherwise kill a replacement job.
