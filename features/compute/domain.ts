@@ -20,7 +20,7 @@ function logTail(value: string) {
 }
 
 export type Status =
-  | { state: "uploading" | "running" }
+  | { state: "uploading" | "running" | "pending" | "queued" }
   | { state: "failed"; log: string }
   | { state: "done"; size: number; log: string };
 
@@ -30,7 +30,12 @@ export function safeParse(
   if (value && typeof value === "object" && "state" in value) {
     const log =
       "log" in value && typeof value.log === "string" ? logTail(value.log) : "";
-    if (value.state === "running" || value.state === "uploading") {
+    if (
+      value.state === "running" ||
+      value.state === "uploading" ||
+      value.state === "pending" ||
+      value.state === "queued"
+    ) {
       return { success: true, data: { state: value.state } };
     }
     if (value.state === "failed")
@@ -49,5 +54,64 @@ export function safeParse(
   return {
     success: false,
     error: "Unexpected worker response. Check status before retrying.",
+  };
+}
+
+export const keySchema = /^[a-zA-Z0-9][a-zA-Z0-9._:-]{0,127}$/;
+
+export function parseJSON(data: Uint8Array): unknown {
+  try {
+    return JSON.parse(new TextDecoder().decode(data));
+  } catch {
+    throw Error(
+      "Invalid compute response. Use list to check your jobs before retrying.",
+    );
+  }
+}
+
+export function jobState(row: unknown) {
+  if (row && typeof row === "object" && "state" in row) {
+    const state = row.state;
+    if (
+      state === "uploading" ||
+      state === "queued" ||
+      state === "pending" ||
+      state === "running" ||
+      state === "done" ||
+      state === "failed"
+    )
+      return state;
+  }
+  throw Error("Unexpected compute state. Check status before retrying.");
+}
+
+export function jobList(data: unknown) {
+  if (
+    !data ||
+    typeof data !== "object" ||
+    !("jobs" in data) ||
+    !Array.isArray(data.jobs)
+  )
+    throw Error(
+      "Invalid job list. Retry list or check an individual job by ID.",
+    );
+  return {
+    jobs: data.jobs.map((row: unknown) => {
+      if (
+        !row ||
+        typeof row !== "object" ||
+        !("id" in row) ||
+        typeof row.id !== "string" ||
+        !jobId.test(row.id) ||
+        !("ageSeconds" in row) ||
+        typeof row.ageSeconds !== "number" ||
+        !Number.isSafeInteger(row.ageSeconds) ||
+        row.ageSeconds < 0
+      )
+        throw Error(
+          "Invalid job entry. Retry list or check an individual job by ID.",
+        );
+      return { id: row.id, state: jobState(row), ageSeconds: row.ageSeconds };
+    }),
   };
 }

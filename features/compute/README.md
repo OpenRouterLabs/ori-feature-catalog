@@ -12,8 +12,8 @@ Stage only authorized, non-sensitive files at the workspace root. The tool
 sends the exact argv and selected filenames and bytes to the configured host.
 The model sees the last 8 KiB of combined output. No shell expansion is implied.
 
-1. Call `mcp__compute__submit` with `{"argv":["ffmpeg","-i","in.mov","out.mp4"],"inputs":["in.mov"],"output":"out.mp4"}`.
-2. Check `mcp__compute__status` with the returned id. Avoid tight polling.
+1. Call `mcp__compute__submit` with `{"key":"render-42","argv":["ffmpeg","-i","in.mov","out.mp4"],"inputs":["in.mov"],"output":"out.mp4"}`.
+2. After a restart use `mcp__compute__list` to find jobs by ID, state and age. Check `mcp__compute__status` with the returned id. Avoid tight polling.
 3. When done, call `mcp__compute__collect` with id and a fresh destination
    filename. On failure inspect the log and release with `mcp__compute__discard`.
    A busy worker refuses new submissions. If a start times out, check the id
@@ -29,3 +29,16 @@ The standalone worker allows one job at a time, 15 minutes each for staging, exe
 Up to 16 flat inputs totaling 1 GiB and one nonempty output up to 1 GiB.
 Keep inputs unchanged during upload and allow local disk space for output.
 Disable with `[features.compute]` and `enabled = false` in the intern settings.
+
+
+## Shared gateway
+
+Use a unique stable key per logical job and keep the same command and files
+on retry. The first 32 lowercase hex characters of SHA-256(key) identify
+the job within the authenticated intern. The raw key stays local. The gateway
+must atomically reserve a fresh ID (201), return existing state on replay
+(200), or reject a changed specification (409). Replay does not start a second
+command. A standalone worker may reject duplicates and lack listing support.
+Do not rely on deduplication after a job has been deleted or expired.
+If all three slots are occupied, list jobs, collect a completed result or
+discard unneeded work before retrying. Never discard another task’s job.

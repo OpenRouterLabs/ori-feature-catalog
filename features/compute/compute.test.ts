@@ -6,10 +6,13 @@ import { worker } from "./service.ts";
 import { cleanup, inputs, save } from "./store.ts";
 
 function response(bytes: Uint8Array | string, status = 200) {
-  return new Response(typeof bytes === "string" ? bytes : new Uint8Array(bytes), {
-    status,
-    headers: { "content-length": String(Buffer.byteLength(bytes)) },
-  });
+  return new Response(
+    typeof bytes === "string" ? bytes : new Uint8Array(bytes),
+    {
+      status,
+      headers: { "content-length": String(Buffer.byteLength(bytes)) },
+    },
+  );
 }
 
 const host = "https://worker.example";
@@ -73,10 +76,15 @@ test("stream multi-chunk input and output, then release only after successful pu
       const offset = Number(suffix.split("/")[1]);
       return response(data.subarray(offset, offset + chunk));
     }
-    return response("{}");
+    return response("{}", init.method === "DELETE" ? 200 : 201);
   });
   try {
-    const job = await client.submit(["cp", name, "out"], [name], "out");
+    const job = await client.submit(
+      "render-42",
+      ["cp", name, "out"],
+      [name],
+      "out",
+    );
     expect(job.state).toBe("submitted");
     expect(await client.collect(job.id, dest)).toMatchObject({ cleaned: true });
     expect(await readFile(dest)).toEqual(data);
@@ -124,9 +132,9 @@ test("ambiguous start returns a handle, never retries or falls back", async () =
   const client = worker(host, async (url) => {
     urls.push(url);
     if (++count === 2) throw Error("lost");
-    return response("{}");
+    return response("{}", 201);
   });
-  const result = await client.submit(["false"], [], "out");
+  const result = await client.submit("render-42", ["false"], [], "out");
   expect(result.state).toBe("unknown");
   expect(urls).toEqual([
     host + "/jobs/" + result.id,
@@ -139,16 +147,18 @@ test("ambiguous start returns a handle, never retries or falls back", async () =
 
 test("an unavailable worker fails closed", async () => {
   const client = worker(host, async () => response("{}", 409));
-  await expect(client.submit(["false"], [], "out")).rejects.toThrow("busy");
   await expect(
-    worker(host, async () => response("bad")).status(id),
+    client.submit("render-42", ["false"], [], "out"),
+  ).rejects.toThrow("busy");
+  await expect(
+    worker(host, async () => response("SECRET")).status(id),
   ).rejects.toThrow();
   await expect(
     worker(host, async () => response("{}")).status(id),
   ).rejects.toThrow();
 });
 
-test("ambiguous reservation and failed staging cleanup return the original handle", async () => {
+test("ambiguous reservation and interrupted staging return the original handle", async () => {
   const input = randomUUID();
   await writeFile(input, "a");
   try {
@@ -157,12 +167,17 @@ test("ambiguous reservation and failed staging cleanup return the original handl
       const client = worker(host, async (url) => {
         calls.push(url);
         if (loseReservation || calls.length > 1) throw Error("lost");
-        return response("{}");
+        return response("{}", 201);
       });
-      const result = await client.submit(["false"], [input], "out");
+      const result = await client.submit(
+        "render-42",
+        ["false"],
+        [input],
+        "out",
+      );
       expect(result.state).toBe("unknown");
       expect(calls[0]).toBe(host + "/jobs/" + result.id);
-      expect(calls.length).toBe(loseReservation ? 1 : 3);
+      expect(calls.length).toBe(loseReservation ? 1 : 2);
     }
   } finally {
     await unlink(input);
@@ -215,7 +230,7 @@ test("cleanup warnings preserve both accepted and ambiguous job IDs", async () =
       async (url) => {
         urls.push(url);
         if (lost && url.endsWith("/start")) throw Error("lost");
-        return response("{}");
+        return response("{}", 201);
       },
       {
         inputs: async () => ({
@@ -226,7 +241,7 @@ test("cleanup warnings preserve both accepted and ambiguous job IDs", async () =
         save,
       },
     );
-    const result = await client.submit(["false"], [], "out");
+    const result = await client.submit("render-42", ["false"], [], "out");
     expect(result).toMatchObject({
       state: lost ? "unknown" : "submitted",
       cleanupWarning: expect.any(String),
@@ -272,10 +287,132 @@ test("discard targets only the requested job and requires confirmed deletion", a
 
 test("discard keeps the server verdict when stream cleanup fails", async () => {
   for (const status of [200, 409]) {
-    const client = worker(host, async () =>
-      new Response(new ReadableStream({ cancel() { throw Error("close failed"); } }), { status }),
+    const client = worker(
+      host,
+      async () =>
+        new Response(
+          new ReadableStream({
+          start(controller) { if (status === 409) controller.close(); },
+            cancel() {
+              throw Error("close failed");
+            },
+          }),
+          { status },
+        ),
     );
-    if (status === 200) expect(await client.discard(id)).toEqual({ discarded: id });
+    if (status === 200)
+      expect(await client.discard(id)).toEqual({ discarded: id });
     else await expect(client.discard(id)).rejects.toThrow("not confirmed");
+  }
+});
+
+test("a fresh client recovers the same job after a restart without uploading or starting again", async () => {
+  const calls: string[] = [];
+  const request = async (url: string, init: RequestInit) => {
+    calls.push(String(init.method) + " " + url);
+    if (calls.length === 1) return response("{}", 201);
+    if (calls.length === 2) throw Error("start acknowledgement lost");
+    return response('{"state":"running"}');
+  };
+  const first = await worker(host, request).submit("abc", ["true"], [], "out");
+  const replay = await worker(host, request).submit("abc", ["true"], [], "out");
+  expect(first.state).toBe("unknown");
+  expect(first.id).toBe("ba7816bf8f01cfea414140de5dae2223");
+  expect(replay).toEqual({ id: first.id, state: "running", replayed: true });
+  const reserve = "POST " + host + "/jobs/" + first.id;
+  expect(calls).toEqual([reserve, reserve + "/start", reserve]);
+});
+
+test("list returns only the typed fields from the authenticated collection", async () => {
+  const row = { id, state: "done", ageSeconds: 17 };
+  const client = worker(host, async (url, init) => {
+    expect([url, init.method]).toEqual([host + "/jobs", "GET"]);
+    return response(JSON.stringify({ jobs: [{ ...row, extra: "private" }] }));
+  });
+  expect(await client.list()).toEqual({ jobs: [row] });
+  for (const bad of [
+    { ...row, id: "../bad" },
+    { ...row, state: "weird" },
+    { ...row, ageSeconds: -1 },
+  ]) {
+    await expect(
+      worker(host, async () =>
+        response(JSON.stringify({ jobs: [bad] })),
+      ).list(),
+    ).rejects.toThrow();
+  }
+});
+
+test("a key is required and retry conflicts expose the gateway action", async () => {
+  let calls = 0;
+  const client = worker(host, async () => {
+    calls++;
+    return response('{"error":"Key in use. Choose another key."}', 409);
+  });
+  await expect(client.submit("", ["true"], [], "out")).rejects.toThrow(
+    "stable job key",
+  );
+  expect(calls).toBe(0);
+  await expect(client.submit("abc", ["false"], [], "out")).rejects.toThrow(
+    "Key in use. Choose another key.",
+  );
+  expect(calls).toBe(1);
+});
+
+test("429 includes the recovery action even without a gateway body", async () => {
+  for (const body of ['{"error":"Collect job 123 first."}', "not JSON"]) {
+    const client = worker(host, async () => response(body, 429));
+    await expect(client.submit("job", ["false"], [], "out")).rejects.toThrow(
+      body.startsWith("{") ? "Collect job 123 first." : "Use list",
+    );
+  }
+});
+
+test("malformed status is redacted and valid service errors reach every operation", async () => {
+  await expect(
+    worker(host, async () => response("SECRET")).status(id),
+  ).rejects.toThrow("Invalid compute response");
+  const client = worker(host, async () =>
+    response('{"error":"Expired. Submit again."}', 410),
+  );
+  for (const op of [
+    () => client.status(id),
+    () => client.list(),
+    () => client.collect(id, "out"),
+    () => client.discard(id),
+  ]) {
+    await expect(op()).rejects.toThrow("Expired. Submit again.");
+  }
+});
+
+test("a failed start returns the job handle and gateway recovery details", async () => {
+  const client = worker(host, async (url) =>
+    url.endsWith("/start")
+      ? response('{"error":"Retry after capacity returns."}', 503)
+      : response("{}", 201),
+  );
+  expect(await client.submit("job", ["false"], [], "out")).toMatchObject({
+    state: "unknown",
+    action: expect.stringContaining("Retry after capacity returns."),
+  });
+});
+
+test("a replay never touches an existing upload even when its response is malformed", async () => {
+  const file = randomUUID();
+  await writeFile(file, "payload");
+  try {
+    for (const body of ['{"state":"uploading"}', "invalid"]) {
+      const calls: string[] = [];
+      const client = worker(host, async (url, init) => {
+        calls.push(String(init.method) + " " + url);
+        return response(body, 200);
+      });
+      const job = await client.submit("abc", ["true"], [file], "out");
+      expect(job.id).toBe("ba7816bf8f01cfea414140de5dae2223");
+      expect(job.state).toBe(body === "invalid" ? "unknown" : "uploading");
+      expect(calls).toEqual(["POST " + host + "/jobs/" + job.id]);
+    }
+  } finally {
+    await unlink(file);
   }
 });

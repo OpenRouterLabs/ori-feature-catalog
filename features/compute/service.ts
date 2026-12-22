@@ -1,67 +1,22 @@
-import { randomUUID } from "node:crypto";
-import { chunk, jobId, origin, safeParse } from "./domain.ts";
+import { createHash } from "node:crypto";
+import {
+  jobList,
+  jobState,
+  keySchema,
+  parseJSON,
+  safeParse,
+} from "./domain.ts";
 import { inputs, save } from "./store.ts";
-
-class Rejected extends Error {}
+import { gateway, GatewayError } from "./transport.ts";
 
 export function worker(
   base: string,
   transport: (url: string, init: RequestInit) => Promise<Response> = fetch,
   storage = { inputs, save },
 ) {
-  const host = origin(base);
-  async function request(
-    id: string,
-    method: string,
-    suffix = "",
-    body?: string | Uint8Array,
-  ) {
-    if (!jobId.test(id)) throw Error("Use the job ID from submit.");
-    const response = await transport(host + "/jobs/" + id + suffix, {
-      method,
-      redirect: "error",
-      signal: AbortSignal.timeout(60000),
-      headers: {
-        Authorization: "Bearer __ori_compute__",
-        "Accept-Encoding": "identity",
-      },
-      ...(body === undefined
-        ? {}
-        : { body: body instanceof Uint8Array ? new Uint8Array(body) : body }),
-    });
-    if (method === "DELETE") {
-      void response.body?.cancel().catch(() => undefined);
-      if (response.status === 200 || response.status === 204)
-        return new Uint8Array();
-      throw Error("Discard not confirmed. Check job status before retrying.");
-    }
-    const size = Number(response.headers.get("content-length") ?? -1);
-    const max = suffix.startsWith("/output/") ? chunk : 65536;
-    if (
-      !response.ok ||
-      !Number.isSafeInteger(size) ||
-      size < 0 ||
-      size > max ||
-      response.headers.has("content-encoding")
-    ) {
-      void response.body?.cancel().catch(() => undefined);
-      throw new (
-        response.status >= 400 && response.status < 500 ? Rejected : Error
-      )(
-        response.status === 409
-          ? "Worker busy or job incomplete. Check status or wait for expiry."
-          : "Worker request failed. Check job status and worker configuration.",
-      );
-    }
-    const bytes = new Uint8Array(await response.arrayBuffer());
-    if (bytes.length !== size)
-      throw Error("Worker response interrupted. Check job status.");
-    return bytes;
-  }
+  const request = gateway(base, transport);
   async function status(id: string) {
-    const result = safeParse(
-      JSON.parse(new TextDecoder().decode(await request(id, "GET"))),
-    );
+    const result = safeParse(parseJSON((await request(id, "GET")).bytes));
     if (!result.success) throw Error(result.error);
     return result.data;
   }
@@ -72,42 +27,46 @@ export function worker(
   return {
     status,
     discard,
-    async submit(argv: string[], names: string[], output: string) {
-      const id = randomUUID().replaceAll("-", "");
+    async list() {
+      return jobList(parseJSON((await request(null, "GET")).bytes));
+    },
+    async submit(key: string, argv: string[], names: string[], output: string) {
+      if (!keySchema.test(key))
+        throw Error("Provide a stable job key, for example render-42.");
+      const id = createHash("sha256").update(key).digest("hex").slice(0, 32);
       const files = await storage.inputs(names, output);
       async function launch() {
         const body = JSON.stringify({ argv, inputs: files.sizes, output });
         if (Buffer.byteLength(body) > 16384)
           throw Error("Shorten the command.");
-        const uncertain = {
-          id,
-          state: "unknown",
-          action: "Check status. Discard an incomplete upload before retrying.",
-        };
         try {
-          await request(id, "POST", "", body);
-        } catch (error) {
-          if (error instanceof Rejected) throw error;
-          return uncertain;
-        }
-        try {
+          const reservation = await request(id, "POST", "", body);
+          if (reservation.code === 200) {
+            const prior = parseJSON(reservation.bytes);
+            const state = jobState(prior);
+            if (state === "uploading") return { id, state, replayed: true, action: "An upload already exists. Check status. If abandoned, discard it before submitting again." };
+            return { id, state, replayed: true };
+          }
+          if (reservation.code !== 201)
+            throw Error("Unexpected reservation. Check job status.");
           await files.send(async (name, offset, data) => {
             await request(id, "PUT", "/" + name + "/" + offset, data);
           });
-        } catch {
-          if (!(await discard(id).catch(() => undefined))) return uncertain;
-          throw Error(
-            "Upload failed. Check input files and worker availability.",
-          );
-        }
-        try {
           await request(id, "POST", "/start");
           return { id, state: "submitted" };
-        } catch {
+        } catch (error) {
+          if (
+            error instanceof GatewayError &&
+            error.status >= 400 &&
+            error.status < 500
+          )
+            throw Error("Job " + id + ". " + error.message);
           return {
             id,
             state: "unknown",
-            action: "Check status before retrying.",
+            action:
+              (error instanceof GatewayError ? error.message + " " : "") +
+              "Check status before retrying with the same key. Never restart locally.",
           };
         }
       }
@@ -132,13 +91,23 @@ export function worker(
       const localCleaned = await storage.save(
         destination,
         result.size,
-        (offset) => request(id, "GET", "/output/" + offset),
+        async (offset) => (await request(id, "GET", "/output/" + offset)).bytes,
       );
-      const cleaned = await discard(id).then(
-        () => true,
-        () => false,
-      );
-      return { ...result, destination, cleaned, localCleaned };
+      try {
+        await discard(id);
+        return { ...result, destination, cleaned: true, localCleaned };
+      } catch (error) {
+        return {
+          ...result,
+          destination,
+          cleaned: false,
+          localCleaned,
+          action:
+            error instanceof GatewayError
+              ? error.message
+              : "Output saved. Check status before retrying discard.",
+        };
+      }
     },
   };
 }
