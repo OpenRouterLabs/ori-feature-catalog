@@ -48,7 +48,7 @@ export default defineFeature({
     $.tools.register({
       name: "discard",
       description:
-        "Delete unneeded staged files or a finished result. Running jobs cannot be discarded.",
+        "Cancel a running job by ID or delete its staged files and results. This is destructive. If cancellation is not confirmed, check status before retrying.",
       input: z.object({ id }),
       run: ({ id }) => remote.discard(id),
     });

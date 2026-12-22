@@ -25,8 +25,16 @@ export function worker(
         Authorization: "Bearer __ori_compute__",
         "Accept-Encoding": "identity",
       },
-      body: body instanceof Uint8Array ? new Uint8Array(body) : body,
+      ...(body === undefined
+        ? {}
+        : { body: body instanceof Uint8Array ? new Uint8Array(body) : body }),
     });
+    if (method === "DELETE") {
+      void response.body?.cancel().catch(() => undefined);
+      if (response.status === 200 || response.status === 204)
+        return new Uint8Array();
+      throw Error("Discard not confirmed. Check job status before retrying.");
+    }
     const size = Number(response.headers.get("content-length") ?? -1);
     const max = suffix.startsWith("/output/") ? chunk : 65536;
     if (
@@ -36,7 +44,7 @@ export function worker(
       size > max ||
       response.headers.has("content-encoding")
     ) {
-      await response.body?.cancel();
+      void response.body?.cancel().catch(() => undefined);
       throw new (
         response.status >= 400 && response.status < 500 ? Rejected : Error
       )(

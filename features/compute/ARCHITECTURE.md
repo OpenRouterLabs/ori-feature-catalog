@@ -12,8 +12,8 @@ path exists.
   execution and collection are separate. A lost start response preserves the
   job ID. The worker owns admission, process limits and expiry.
 
-The trust boundary is one intern per worker. A job ID is scoped by the worker
-credential. The backend must enforce deadlines independently of this process.
+The service must isolate jobs by authenticated intern on every operation.
+Never route multiple interns directly to a single-tenant worker. The backend must enforce deadlines independently of this process.
 
 ## Stable tool contract
 

@@ -6,7 +6,7 @@ import { worker } from "./service.ts";
 import { cleanup, inputs, save } from "./store.ts";
 
 function response(bytes: Uint8Array | string, status = 200) {
-  return new Response(bytes, {
+  return new Response(typeof bytes === "string" ? bytes : new Uint8Array(bytes), {
     status,
     headers: { "content-length": String(Buffer.byteLength(bytes)) },
   });
@@ -251,4 +251,31 @@ test("temporary cleanup failure still releases a published output", async () => 
     cleaned: true,
   });
   expect(methods).toEqual(["GET", "DELETE"]);
+});
+
+test("discard targets only the requested job and requires confirmed deletion", async () => {
+  for (const status of [200, 204, 202, 403, 404, 409, 503]) {
+    const calls: string[] = [];
+    const client = worker(host, async (url, init) => {
+      calls.push(String(init.method) + " " + url);
+      return new Response(null, { status });
+    });
+    if (status === 200 || status === 204) {
+      expect(await client.discard(id)).toEqual({ discarded: id });
+    } else {
+      await expect(client.discard(id)).rejects.toThrow("not confirmed");
+    }
+    await expect(client.discard("../other")).rejects.toThrow();
+    expect(calls).toEqual(["DELETE " + host + "/jobs/" + id]);
+  }
+});
+
+test("discard keeps the server verdict when stream cleanup fails", async () => {
+  for (const status of [200, 409]) {
+    const client = worker(host, async () =>
+      new Response(new ReadableStream({ cancel() { throw Error("close failed"); } }), { status }),
+    );
+    if (status === 200) expect(await client.discard(id)).toEqual({ discarded: id });
+    else await expect(client.discard(id)).rejects.toThrow("not confirmed");
+  }
 });

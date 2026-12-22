@@ -3,9 +3,10 @@
 Install this directory as features/compute on a Linux Ori intern with the
 mini-features runner. The runner supplies the SDK. The feature stays off until
 ORI_COMPUTE_ORIGIN is configured as a bare HTTPS origin without a trailing slash.
-Set up a dedicated compatible worker per intern first. Provision the matching
-ori_compute vault secret restricted to that worker host. Never share a worker
-or its secret between interns. Use a private route with no caching or compression.
+Use a dedicated worker per intern or a pool that authenticates each intern
+and checks job ownership on every request. Provision the matching ori_compute
+vault secret restricted to the compute service. Never share credentials between
+interns. Use a private route with no caching or compression.
 
 Stage only authorized, non-sensitive files at the workspace root. The tool
 sends the exact argv and selected filenames and bytes to the configured host.
@@ -20,7 +21,11 @@ The model sees the last 8 KiB of combined output. No shell expansion is implied.
    localCleaned means the destination was published but a local temporary
    link may remain. A cleanupWarning on submission preserves the job ID.
 
-One job per worker, 15 minutes each for staging, execution and result retention.
+To stop a running command, call `mcp__compute__discard` with its id. This also
+deletes staged inputs and results. Older workers may refuse cancellation.
+If cancellation is uncertain, check status before retrying or resubmitting.
+
+The standalone worker allows one job at a time, 15 minutes each for staging, execution and result retention.
 Up to 16 flat inputs totaling 1 GiB and one nonempty output up to 1 GiB.
 Keep inputs unchanged during upload and allow local disk space for output.
 Disable with `[features.compute]` and `enabled = false` in the intern settings.
