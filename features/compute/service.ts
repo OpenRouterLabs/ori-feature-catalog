@@ -1,6 +1,5 @@
 import { createHash } from "node:crypto";
 import {
-  chunk,
   jobList,
   jobState,
   keySchema,
@@ -66,7 +65,6 @@ export function worker(
                 action:
                   "Cannot verify previously uploaded bytes. Check status, then discard an abandoned upload and restage all files.",
               };
-
           } else if (reservation.code !== 201)
             throw Error("Unexpected reservation.");
           await files.send(async (name, offset, data) => {
@@ -114,17 +112,30 @@ export function worker(
     async collect(id: string, destination: string) {
       const result = await status(id);
       if (result.state !== "done") return result;
-      if(result.size>chunk && !result.generation) throw Error("Worker does not identify the result version. Upgrade the worker before collecting a multi-chunk output.");
+      if (!result.generation)
+        throw Error(
+          "This worker does not report a result version, so the download cannot be verified. The output is unchanged. Ask the platform team to upgrade the compute worker, then collect again before the job expires.",
+        );
       const localCleaned = await storage.save(
-        destination,result.size,async offset=>{
-          const bytes=(await request(id,"GET","/output/"+offset)).bytes;
-          if(result.generation && offset+bytes.length===result.size){
-            const current=await status(id);
-            if(current.state!=="done" || current.generation!==result.generation || current.size!==result.size)
-              throw Error("Result changed during collection. Check status before retrying.");
+        destination,
+        result.size,
+        async (offset) => {
+          const bytes = (await request(id, "GET", "/output/" + offset)).bytes;
+          if (offset + bytes.length === result.size) {
+            const current = await status(id);
+            if (
+              current.state !== "done" ||
+              current.generation !== result.generation ||
+              current.size !== result.size
+            )
+              throw Error(
+                "Result changed during collection. Check status before retrying.",
+              );
           }
           return bytes;
-        },signal);
+        },
+        signal,
+      );
       return {
         ...result,
         destination,

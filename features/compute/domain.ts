@@ -20,7 +20,15 @@ function logTail(value: string) {
 }
 
 export type Status =
-  | { state: "running" | "pending" | "queued" | "starting" | "unknown" | "expired" }
+  | {
+      state:
+        | "running"
+        | "pending"
+        | "queued"
+        | "starting"
+        | "unknown"
+        | "expired";
+    }
   | { state: "uploading"; uploaded?: Record<string, number> }
   | { state: "failed"; log: string }
   | { state: "done"; size: number; log: string; generation?: string };
@@ -32,7 +40,10 @@ export function safeParse(
     const log =
       "log" in value && typeof value.log === "string" ? logTail(value.log) : "";
     if (
-      value.state === "starting" || value.state === "unknown" || value.state === "expired" || value.state === "running" ||
+      value.state === "starting" ||
+      value.state === "unknown" ||
+      value.state === "expired" ||
+      value.state === "running" ||
       value.state === "pending" ||
       value.state === "queued"
     ) {
@@ -71,8 +82,16 @@ export function safeParse(
       value.size > 0 &&
       value.size <= limit
     ) {
-      const version = "generation" in value && typeof value.generation === "string" && /^[a-zA-Z0-9_-]{1,128}$/.test(value.generation) ? {generation:value.generation} : {};
-      return { success: true, data: { state: "done", log, size: value.size, ...version } };
+      const version =
+        "generation" in value &&
+        typeof value.generation === "string" &&
+        /^[a-zA-Z0-9_-]{1,128}$/.test(value.generation)
+          ? { generation: value.generation }
+          : {};
+      return {
+        success: true,
+        data: { state: "done", log, size: value.size, ...version },
+      };
     }
   }
   return {

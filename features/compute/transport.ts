@@ -1,3 +1,5 @@
+import { setTimeout as sleep } from "node:timers/promises";
+
 import { chunk, jobId, origin, parseJSON } from "./domain.ts";
 
 export class GatewayError extends Error {
@@ -10,6 +12,8 @@ export class GatewayError extends Error {
 }
 
 function fallback(code: number, method: string) {
+  if (code === 429 && method === "DELETE")
+    return "Check this job's status, then retry discard with the same ID. Do not discard other jobs to make room.";
   if (code === 429)
     return "Compute capacity reached (3 jobs per intern). Use list, collect and discard a finished job or discard an unneeded one, then retry with the same key.";
   if (code === 401 || code === 403)
@@ -62,7 +66,12 @@ async function detail(response: Response) {
       typeof body.error === "string"
     ) {
       const text = body.error.trim();
-      if (/(?:authorization|bearer|basic\s|token|password|secret|cookie|api[_-]?key|https?:\/\/|[\u0000-\u001f\u007f])/i.test(text)) return "";
+      if (
+        /(?:authorization|bearer|basic\s|token|password|secret|cookie|api[_-]?key|https?:\/\/|[\u0000-\u001f\u007f])/i.test(
+          text,
+        )
+      )
+        return "";
       return text.slice(0, 2048);
     }
   } catch {
@@ -75,9 +84,10 @@ export function gateway(
   base: string,
   transport: (url: string, init: RequestInit) => Promise<Response>,
   signal?: AbortSignal,
+  retryMs = 2000,
 ) {
   const host = origin(base);
-  return async function request(
+  async function once(
     id: string | null,
     method: string,
     suffix = "",
@@ -114,9 +124,12 @@ export function gateway(
       !response.ok ||
       (method === "DELETE" && ![200, 204].includes(response.status))
     ) {
-      const detailText=await detail(response);
-      const guidance=fallback(response.status,method);
-      const message=response.status===429 && detailText ? detailText+" "+guidance : detailText||guidance;
+      const detailText = await detail(response);
+      const guidance = fallback(response.status, method);
+      const message =
+        response.status === 429 && detailText
+          ? detailText + " " + guidance
+          : detailText || guidance;
       throw new GatewayError(
         response.status,
         (method === "DELETE" ? "Discard not confirmed. " : "") +
@@ -130,6 +143,13 @@ export function gateway(
       void response.body?.cancel().catch(() => undefined);
       return { code: response.status, bytes: new Uint8Array() };
     }
+    const encoding = response.headers.get("content-encoding");
+    if (encoding && encoding !== "identity") {
+      void response.body?.cancel().catch(() => undefined);
+      throw Error(
+        "Compute response was re-encoded in transit, so its bytes cannot be verified. Report this to the platform team.",
+      );
+    }
     return {
       code: response.status,
       bytes: await read(
@@ -137,5 +157,20 @@ export function gateway(
         suffix.startsWith("/output/") ? chunk : 65536,
       ),
     };
+  }
+  return async function request(...call: Parameters<typeof once>) {
+    const [, method, suffix = ""] = call;
+    const transfer = method === "PUT" || suffix.startsWith("/output/");
+    for (let attempt = 1; ; attempt++) {
+      try {
+        return await once(...call);
+      } catch (error) {
+        // The gateway answers 503 while its transfer slots are full. A chunk names its
+        // offset, so sending it again cannot write it twice.
+        const busy = error instanceof GatewayError && error.status === 503;
+        if (!transfer || !busy || attempt === 5) throw error;
+        await sleep(retryMs * attempt, undefined, { signal });
+      }
+    }
   };
 }

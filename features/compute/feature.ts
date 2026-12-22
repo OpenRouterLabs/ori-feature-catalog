@@ -22,6 +22,7 @@ export default defineFeature({
     });
     $.tools.register({
       name: "submit",
+      task: true,
       description:
         advice +
         ' Use the same key and byte-identical inputs when retrying after a restart. Pass a direct argv array, up to 16 nonempty workspace-root filenames (12 GiB total), and one new output filename (12 GiB max). 15 minutes max. Use status to check output size in bytes before collecting. Poll status with the returned id. Example argv ["ffmpeg","-i","in.mov","out.mp4"].',
@@ -55,6 +56,7 @@ export default defineFeature({
     });
     $.tools.register({
       name: "collect",
+      task: true,
       description:
         "Download the finished output to a new workspace-root filename. Check free space first. Verify the file, then explicitly discard the completed job to free its slot. Existing files are never overwritten.",
       input: z.object({ id, destination: name }),

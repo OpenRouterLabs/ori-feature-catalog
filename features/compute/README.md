@@ -52,5 +52,6 @@ frames locally. The original clips stay on the intern, so reserve room for
 the inputs plus the output. There is no direct object-store import or export.
 
 12 GiB is the client ceiling. Standalone workers can impose a lower limit.
-Multi-chunk downloads require a stable generation in done status. The client
-rechecks it before publication. Do not reuse a key for different input bytes.
+Every download requires a stable generation in done status, which the client
+rechecks before publication. Upgrade workers that lack it before setting
+ORI_COMPUTE_ORIGIN, because their finished outputs cannot be collected. Do not reuse a key for different input bytes.

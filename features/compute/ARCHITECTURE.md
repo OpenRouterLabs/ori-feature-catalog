@@ -27,7 +27,7 @@ addresses, account identity and storage credentials outside tool arguments.
 
 Jobs have no network. Stage compressed inputs and perform the whole transform
 on the worker. Submit streams 4 MiB chunks and leaves source files in place.
-Replay refuses nonempty prefixes without content proof. Multi-chunk collection requires a stable generation in done status and rechecks it before publication.
+Replay refuses nonempty prefixes without content proof. Every collection requires a stable generation in done status and rechecks it before publication, so workers must report one before the origin is set. submit and collect run as tasks, because a large transfer outlasts the synchronous tool call deadline.
 Collection checks local free space, syncs the file and directory, and leaves
 the job intact. Only an explicit discard deletes a job. IDs can be reused,
 so a delayed automatic delete could otherwise kill a replacement job.
