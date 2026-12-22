@@ -26,7 +26,7 @@ deletes staged inputs and results. Older workers may refuse cancellation.
 If cancellation is uncertain, check status before retrying or resubmitting.
 
 The standalone worker allows one job at a time, 15 minutes each for staging, execution and result retention.
-Up to 16 flat inputs totaling 1 GiB and one nonempty output up to 1 GiB.
+Up to 16 flat inputs totaling 12 GiB and one nonempty output up to 12 GiB.
 Keep inputs unchanged during upload and allow local disk space for output.
 Disable with `[features.compute]` and `enabled = false` in the intern settings.
 
@@ -37,7 +37,7 @@ Use a unique stable key per logical job and keep the same command and files
 on retry. The first 32 lowercase hex characters of SHA-256(key) identify
 the job within the authenticated intern. The raw key stays local. The gateway
 must atomically reserve a fresh ID (201), return existing state on replay
-(200), or reject a changed specification (409). Replays of unfinished uploads resume at validated offsets. Completed or
+(200), or reject a changed specification (409). Nonempty partial uploads require discard and restaging. Completed or
 running jobs are returned without another start. A standalone worker may reject duplicates and lack listing support.
 Do not rely on deduplication after a job has been deleted or expired.
 If all three slots are occupied, list jobs, collect a completed result or
@@ -50,3 +50,7 @@ The command has no network access. Send compressed clips, run FFmpeg filters
 and encoding together, and collect just the finished MP4. Do not pre-extract
 frames locally. The original clips stay on the intern, so reserve room for
 the inputs plus the output. There is no direct object-store import or export.
+
+12 GiB is the client ceiling. Standalone workers can impose a lower limit.
+Multi-chunk downloads require a stable generation in done status. The client
+rechecks it before publication. Do not reuse a key for different input bytes.

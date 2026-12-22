@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import {
+  chunk,
   jobList,
   jobState,
   keySchema,
@@ -42,7 +43,7 @@ export function worker(
           throw Error("Shorten the command.");
         try {
           const reservation = await request(id, "POST", "", body);
-          let offsets: Record<string, number> = {};
+
           if (reservation.code === 200) {
             const state = jobState(parseJSON(reservation.bytes));
             if (state !== "uploading") return { id, state, replayed: true };
@@ -55,7 +56,7 @@ export function worker(
               names.some(
                 (n) =>
                   !Object.hasOwn(current.uploaded ?? {}, n) ||
-                  (current.uploaded?.[n] ?? Infinity) > (files.sizes[n] ?? -1),
+                  current.uploaded?.[n] !== 0,
               )
             )
               return {
@@ -63,14 +64,14 @@ export function worker(
                 state,
                 replayed: true,
                 action:
-                  "Cannot verify uploaded offsets. Check status before discarding an abandoned upload.",
+                  "Cannot verify previously uploaded bytes. Check status, then discard an abandoned upload and restage all files.",
               };
-            offsets = current.uploaded;
+
           } else if (reservation.code !== 201)
             throw Error("Unexpected reservation.");
           await files.send(async (name, offset, data) => {
             await request(id, "PUT", "/" + name + "/" + offset, data);
-          }, offsets);
+          });
           await request(id, "POST", "/start");
           return { id, state: "submitted" };
         } catch (error) {
@@ -113,12 +114,17 @@ export function worker(
     async collect(id: string, destination: string) {
       const result = await status(id);
       if (result.state !== "done") return result;
+      if(result.size>chunk && !result.generation) throw Error("Worker does not identify the result version. Upgrade the worker before collecting a multi-chunk output.");
       const localCleaned = await storage.save(
-        destination,
-        result.size,
-        async (offset) => (await request(id, "GET", "/output/" + offset)).bytes,
-        signal,
-      );
+        destination,result.size,async offset=>{
+          const bytes=(await request(id,"GET","/output/"+offset)).bytes;
+          if(result.generation && offset+bytes.length===result.size){
+            const current=await status(id);
+            if(current.state!=="done" || current.generation!==result.generation || current.size!==result.size)
+              throw Error("Result changed during collection. Check status before retrying.");
+          }
+          return bytes;
+        },signal);
       return {
         ...result,
         destination,

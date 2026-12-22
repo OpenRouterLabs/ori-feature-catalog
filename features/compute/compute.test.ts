@@ -72,7 +72,7 @@ test("stream multi-chunk input and output, without deleting the remote job", asy
     }
     if (init.method === "GET") {
       if (!suffix)
-        return response(JSON.stringify({ state: "done", size: data.length }));
+        return response(JSON.stringify({ state: "done", generation:"original", size: data.length }));
       const offset = Number(suffix.split("/")[1]);
       return response(data.subarray(offset, offset + chunk));
     }
@@ -98,6 +98,7 @@ test("stream multi-chunk input and output, without deleting the remote job", asy
       "GET ",
       "GET output/0",
       "GET output/" + chunk,
+      "GET ",
     ]);
   } finally {
     await unlink(name);
@@ -459,7 +460,7 @@ test("aborting during download never publishes the destination", async () => {
   expect(await Bun.file(dest).exists()).toBe(false);
 });
 
-test("replay resumes from the verified byte offset and cancellation prevents start", async () => {
+test("replay refuses unverified prefixes and cancellation prevents start", async () => {
   const file = randomUUID();
   await writeFile(file, "abcdef");
   try {
@@ -472,11 +473,11 @@ test("replay resumes from the verified byte offset and cancellation prevents sta
           calls.push(String(init.method));
           if (init.method === "GET")
             return response(
-              JSON.stringify({ state: "uploading", uploaded: { [file]: 3 } }),
+              JSON.stringify({ state: "uploading", uploaded: { [file]: stop ? 0 : 3 } }),
             );
           if (init.method === "PUT") {
-            expect(url.endsWith("/" + file + "/3")).toBe(true);
-            expect(init.body).toEqual(new TextEncoder().encode("def"));
+            expect(url.endsWith("/" + file + "/0")).toBe(true);
+            expect(init.body).toEqual(new TextEncoder().encode("abcdef"));
             if (stop) controller.abort();
             return response("{}");
           }
@@ -486,9 +487,9 @@ test("replay resumes from the verified byte offset and cancellation prevents sta
         controller.signal,
       );
       const result = await client.submit("retry", ["true"], [file], "out");
-      expect(result.state).toBe(stop ? "unknown" : "submitted");
+      expect(result.state).toBe(stop ? "unknown" : "uploading");
       expect(calls).toEqual(
-        stop ? ["POST", "GET", "PUT"] : ["POST", "GET", "PUT", "POST"],
+        stop ? ["POST", "GET", "PUT"] : ["POST", "GET"],
       );
     }
   } finally {
@@ -527,4 +528,54 @@ test("sensitive gateway errors use the local recovery action", async () => {
     const client = worker(host, async () => response(JSON.stringify({error}), 429));
     await expect(client.list()).rejects.toThrow("Compute capacity reached");
   }
+});
+
+test("12 GiB output ceiling, lifecycle states and generic capacity errors", async () => {
+  expect(limit).toBe(12 * 1024 ** 3);
+  expect(safeParse({state:"done",size:limit}).success).toBe(true);
+  expect(safeParse({state:"done",size:limit+1}).success).toBe(false);
+  for(const state of ["starting","expired","unknown"] as const) {
+    const remote=worker(host,async()=>response(JSON.stringify({state})));
+    expect(await remote.status(id)).toEqual({state});
+    expect(await remote.collect(id,"result")).toEqual({state});
+  }
+  const limited=worker(host,async()=>response('{"error":"Too many requests."}',429));
+  await expect(limited.list()).rejects.toThrow(/Too many requests.*Use list.*same key/);
+});
+
+test("collection never publishes a mixture of equal-sized results",async()=>{
+  for(const generation of [undefined,"original"]){
+    let reads=0,checks=0;
+    const dest=randomUUID();
+    const remote=worker(host,async url=>{
+      if(url.endsWith(id)){
+        checks++;
+        return response(JSON.stringify({state:"done",size:chunk+1,generation:checks===1?generation:"replacement"}));
+      }
+      reads++;
+      return response(new Uint8Array(reads===1?chunk:1));
+    });
+    await expect(remote.collect(id,dest)).rejects.toThrow(generation?"Result changed":"version");
+    expect(await Bun.file(dest).exists()).toBe(false);
+    expect(reads).toBe(generation?2:0);
+  }
+});
+
+test("an equal-length edit after a chunk prevents start",async()=>{
+  const file=randomUUID();
+  await writeFile(file,"before");
+  const calls:string[]=[];
+  try {
+    const remote=worker(host,async(_,init)=>{
+      calls.push(String(init.method));
+      if(init.method==="PUT"){
+        await writeFile(file,"edited");
+        const {utimes}=await import("node:fs/promises");
+        await utimes(file,1,1);
+      }
+      return response("{}",201);
+    });
+    await expect(remote.submit("edit",["true"],[file],"out")).rejects.toThrow("Input changed");
+    expect(calls).toEqual(["POST","PUT"]);
+  } finally { await unlink(file); }
 });

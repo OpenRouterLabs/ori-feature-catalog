@@ -1,4 +1,4 @@
-export const limit = 1024 ** 3;
+export const limit = 12 * 1024 ** 3;
 export const chunk = 4 * 1024 ** 2;
 export const filename = /^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,95}$/;
 export const jobId = /^[a-f0-9]{32}$/;
@@ -20,10 +20,10 @@ function logTail(value: string) {
 }
 
 export type Status =
-  | { state: "running" | "pending" | "queued" }
+  | { state: "running" | "pending" | "queued" | "starting" | "unknown" | "expired" }
   | { state: "uploading"; uploaded?: Record<string, number> }
   | { state: "failed"; log: string }
-  | { state: "done"; size: number; log: string };
+  | { state: "done"; size: number; log: string; generation?: string };
 
 export function safeParse(
   value: unknown,
@@ -32,7 +32,7 @@ export function safeParse(
     const log =
       "log" in value && typeof value.log === "string" ? logTail(value.log) : "";
     if (
-      value.state === "running" ||
+      value.state === "starting" || value.state === "unknown" || value.state === "expired" || value.state === "running" ||
       value.state === "pending" ||
       value.state === "queued"
     ) {
@@ -71,7 +71,8 @@ export function safeParse(
       value.size > 0 &&
       value.size <= limit
     ) {
-      return { success: true, data: { state: "done", log, size: value.size } };
+      const version = "generation" in value && typeof value.generation === "string" && /^[a-zA-Z0-9_-]{1,128}$/.test(value.generation) ? {generation:value.generation} : {};
+      return { success: true, data: { state: "done", log, size: value.size, ...version } };
     }
   }
   return {

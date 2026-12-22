@@ -26,35 +26,30 @@ export async function inputs(names: string[], output: string) {
   try {
     let total = 0;
     const sizes = new Map<string, number>();
+    const revisions=new Map<string,bigint>();
     for (const name of names) {
       const file = await open(
         name,
         constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK,
       );
       files.set(name, file);
-      const info = await file.stat();
-      total += info.size;
+      const info = await file.stat({bigint:true});
+      revisions.set(name,info.ctimeNs);
+      total += Number(info.size);
       if (!info.isFile() || !info.size || total > limit)
-        throw Error("Use nonempty regular files totaling at most 1 GiB.");
-      sizes.set(name, info.size);
+        throw Error("Use nonempty regular files totaling at most 12 GiB.");
+      sizes.set(name, Number(info.size));
     }
     return {
       sizes: Object.fromEntries(sizes),
       close,
       async send(
         put: (name: string, offset: number, bytes: Uint8Array) => Promise<void>,
-        uploaded: Record<string, number> = {},
       ) {
-        for (const [name, file] of files) {
-          const size = sizes.get(name);
+        for (const [name,file] of files) {
+          const size=sizes.get(name);
           if (!size) throw Error("Missing file size. Restage inputs.");
-          for (
-            let offset = Object.hasOwn(uploaded, name)
-              ? (uploaded[name] ?? 0)
-              : 0;
-            offset < size;
-
-          ) {
+          for(let offset=0;offset<size;){
             const buffer = new Uint8Array(Math.min(chunk, size - offset));
             const { bytesRead } = await file.read(
               buffer,
@@ -66,6 +61,10 @@ export async function inputs(names: string[], output: string) {
             await put(name, offset, buffer.subarray(0, bytesRead));
             offset += bytesRead;
           }
+        }
+        for (const [name,file] of files) {
+          const after=await file.stat({bigint:true});
+          if (after.ctimeNs!==revisions.get(name) || Number(after.size)!==sizes.get(name)) throw new InputChanged("Input changed.");
         }
       },
     };
@@ -94,11 +93,10 @@ export async function save(
     throw Error("Choose a new flat workspace filename and check output size.");
   }
   signal?.throwIfAborted();
-  if ((await available()) < size)
+  const free=await available();
+  if (free < size)
     throw Error(
-      "Not enough local disk. Free space for " +
-        size +
-        " bytes and retry collect before expiry. The remote output is unchanged.",
+      `Not enough local disk. Output needs ${size} bytes and the workspace has ${free} bytes free. Free space and retry collect before expiry, or render a smaller output. The remote output is unchanged.`,
     );
   const tmp = ".compute-" + randomUUID();
   const file = await open(tmp, "wx", 0o600);

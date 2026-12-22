@@ -114,8 +114,9 @@ export function gateway(
       !response.ok ||
       (method === "DELETE" && ![200, 204].includes(response.status))
     ) {
-      const message =
-        (await detail(response)) || fallback(response.status, method);
+      const detailText=await detail(response);
+      const guidance=fallback(response.status,method);
+      const message=response.status===429 && detailText ? detailText+" "+guidance : detailText||guidance;
       throw new GatewayError(
         response.status,
         (method === "DELETE" ? "Discard not confirmed. " : "") +

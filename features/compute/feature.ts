@@ -17,14 +17,14 @@ export default defineFeature({
       name: "compute",
       refresh: "on-change",
       async read() {
-        return { type: "present", key: "compute-v3", text: advice };
+        return { type: "present", key: "compute-v4", text: advice };
       },
     });
     $.tools.register({
       name: "submit",
       description:
         advice +
-        ' Use the same key and byte-identical inputs when retrying after a restart. Pass a direct argv array, up to 16 nonempty workspace-root filenames (1 GiB total), and one new output filename. 15 minutes max. Poll status with the returned id. Example argv ["ffmpeg","-i","in.mov","out.mp4"].',
+        ' Use the same key and byte-identical inputs when retrying after a restart. Pass a direct argv array, up to 16 nonempty workspace-root filenames (12 GiB total), and one new output filename (12 GiB max). 15 minutes max. Use status to check output size in bytes before collecting. Poll status with the returned id. Example argv ["ffmpeg","-i","in.mov","out.mp4"].',
       input: z.object({
         key: z
           .string()
