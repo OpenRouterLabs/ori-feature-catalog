@@ -103,6 +103,10 @@ dependency and `.ori/` is git-ignored, so run `ori init .` first — without it 
 
 ## Add a feature
 
+This catalog is for the TypeScript runtime only. Rust-runtime features
+(`@ori/mini-features`) belong in `OpenRouterIncubator/ori` under
+`runtime-rust/builtin-features/`; CI rejects them here. See [AGENTS.md](AGENTS.md).
+
 1. Create `features/<id>/` with a `package.json` and a `feature.ts` default export.
 2. Keep it self-contained — no imports from sibling features or from the repo root.
 3. Declare every runtime dependency in the feature's own `package.json`.
